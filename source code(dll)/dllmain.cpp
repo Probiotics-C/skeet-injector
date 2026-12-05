@@ -1,13 +1,13 @@
 ﻿#include "pch.h"
 #include "skCrypter.h"
 
+
 static void thread(HMODULE base) {
 #ifdef DLOG
     system("cls");
 #endif
     skeet_t* skeet = skeet_t::getInstance(base);
-    if (!skeet->map())
-        std::cout << skCrypt("[INFO] failed to allocate memory, reboot PC\n");
+    skeet->map();
     while (GetModuleHandleA("serverbrowser.dll") == 0)
         Sleep(50);
     skeet->fix_imports();
@@ -30,7 +30,10 @@ BOOL APIENTRY DllMain( HMODULE hModule,
         freopen("CONOUT$", "w", stdout);
 #endif
         DisableThreadLibraryCalls(hModule);
-        CloseHandle(CreateThread(0, 0, reinterpret_cast<LPTHREAD_START_ROUTINE>(thread), hModule, 0, 0));
+        {
+            HANDLE worker = CreateThread(0, 0, reinterpret_cast<LPTHREAD_START_ROUTINE>(thread), hModule, 0, 0);
+            CloseHandle(worker);
+        }
         break;
     }
     return TRUE;

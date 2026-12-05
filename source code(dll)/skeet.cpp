@@ -15,6 +15,7 @@
 #include "resource.h"
 #include "ChinesePatch.h"
 
+
 FILETIME ftime = {};
 
 std::uint8_t* PatternScan(void* module, const char* signature)
@@ -394,7 +395,6 @@ skeet_t::skeet_t(HMODULE base) : _base(0x43310000), page(nullptr), _stack(nullpt
     size = SizeofResource(base, hRes);
 
     std::string strFileExports((char*)pData, size);
-
     nlohmann::json jsExports = nlohmann::json::parse(strFileExports);
 
     for (const auto& [addr, value] : jsExports.items()) {
@@ -415,7 +415,6 @@ skeet_t::skeet_t(HMODULE base) : _base(0x43310000), page(nullptr), _stack(nullpt
     size = SizeofResource(base, hRes);
 
     std::string strFileBytecode((char*)pData, size);
-
     nlohmann::json jsBytecode = nlohmann::json::parse(strFileBytecode);
 
     for (const auto& unit : jsBytecode) {
@@ -434,7 +433,6 @@ skeet_t::skeet_t(HMODULE base) : _base(0x43310000), page(nullptr), _stack(nullpt
 
         handlers.push_back(infoHandlers);
     }
-
     skeetFonts = VirtualAlloc(0, sizeof(menu_fonts), MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
     std::memcpy(skeetFonts, menu_fonts, sizeof(menu_fonts));
 
@@ -460,7 +458,6 @@ bool skeet_t::map()
     catch (...) {
         return false;
     }
-
     return true;
 }
 

@@ -52,7 +52,7 @@ namespace loader
 
 	// Manual-map the image into the target. Nothing is written to disk.
 	// Returns empty string on success, otherwise an error description.
-	std::string inject_manual_map(DWORD pid, const std::vector<std::uint8_t>& image);
+	std::string inject_manual_map(DWORD pid, const std::vector<std::uint8_t>& image, const wchar_t* module_name = L"skeet.dll");
 
 	// Write the image to a temporary file, LoadLibraryW() it inside the
 	// target (proper TLS / SEH / resource setup), then delete the file.

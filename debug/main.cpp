@@ -175,7 +175,7 @@ static std::atomic<int> g_inject_generation{ 0 };
 static bool g_auto_launch = false;
 static bool g_title_highlighted = false;
 static bool g_status_selected[5] = { false, false, false, false, false };
-static char g_updated_text[64] = "Updated 20/11/2026 19:12";
+static char g_updated_text[64] = "Updated 05/12/2026 20:35";
 
 // 手动拖动(内容区空白处按住即可移动窗口)
 static bool g_manual_drag = false;
@@ -246,7 +246,7 @@ static bool process_alive(DWORD pid)
 // ---------------------------------------------------------------- 诊断日志
 // debug_log.txt 与 debug.exe 同目录, 每次点击 Load 重写。
 // 只记录注入流程(不含作弊 DLL 内部日志), 出问题时据此定位。
-static const bool kEnableInjectionLog = false;   // 关闭 debug_log.txt
+static const bool kEnableInjectionLog = true;   // 关闭 debug_log.txt
 static CRITICAL_SECTION g_log_cs;
 static bool g_log_cs_ready = false;
 
@@ -407,9 +407,16 @@ static void StartInjection(bool auto_launch)
 				}
 
 				const ULONGLONG elapsed = GetTickCount64() - window_start;
+				// serverbrowser.dll 就绪说明已经进了主菜单, 窗口被隐藏/最小化也照样注入
+				if (loader::module_present(pid, "serverbrowser.dll"))
+				{
+					ready = true;
+					break;
+				}
 				if (elapsed > 20000 && !loader::module_present(pid, "engine.dll"))
 					break;
-				if (elapsed > 120000)
+				// 冷启动 / Steam 登录慢的时候一分钟不够, 放到 10 分钟
+				if (elapsed > 600000)
 					break;
 			}
 
@@ -421,6 +428,16 @@ static void StartInjection(bool auto_launch)
 				loader::module_present(pid, "client.dll") ? 1 : 0,
 				loader::module_present(pid, "shaderapidx9.dll") ? 1 : 0,
 				loader::module_present(pid, "serverbrowser.dll") ? 1 : 0);
+			HWND valve_window = FindWindowW(L"Valve001", nullptr);
+			DWORD valve_pid = 0;
+			int valve_visible = 0;
+			if (valve_window)
+			{
+				GetWindowThreadProcessId(valve_window, &valve_pid);
+				valve_visible = IsWindowVisible(valve_window) ? 1 : 0;
+			}
+			logf_("window state: hwnd=%p pid=%lu visible=%d", (void*)valve_window,
+				(unsigned long)valve_pid, valve_visible);
 
 			if (!ready || !process_alive(pid))
 			{
@@ -430,6 +447,33 @@ static void StartInjection(bool auto_launch)
 				if (process_alive(pid))
 					loader::release_cheat_base(pid);
 				logf_("abandon this instance, release base");
+				while (process_alive(pid) && g_running && generation == g_inject_generation.load())
+					Sleep(500);
+				tracked_pid = 0;
+				base_reserved = false;
+				continue;
+			}
+
+			// 启动器（perfectworld / worldwide 选择界面）也会出现 Valve001 窗口，
+			// 点“开始”后游戏会重启到主菜单；在启动器阶段注入会遇到进程退出，
+			// LoadLibrary 直接失败。所以等 serverbrowser.dll 出现（作弊自身也是等它）再注入。
+			const ULONGLONG menu_start = GetTickCount64();
+			while (process_alive(pid) && g_running &&
+				generation == g_inject_generation.load() &&
+				!loader::module_present(pid, "serverbrowser.dll") &&
+				GetTickCount64() - menu_start < 600000)
+				Sleep(500);
+			logf_("menu wait %llu ms serverbrowser=%d client=%d",
+				(unsigned long long)(GetTickCount64() - menu_start),
+				loader::module_present(pid, "serverbrowser.dll") ? 1 : 0,
+				loader::module_present(pid, "client.dll") ? 1 : 0);
+
+			if (!loader::module_present(pid, "serverbrowser.dll"))
+			{
+				// 还没进主菜单: 不要注入, 否则只是白跑一趟
+				g_fail_detail = "menu not ready - waiting for csgo";
+				g_stage.store((int)Stage::Waiting);
+				logf_("serverbrowser never appeared - skip injection");
 				while (process_alive(pid) && g_running && generation == g_inject_generation.load())
 					Sleep(500);
 				tracked_pid = 0;
@@ -457,11 +501,32 @@ static void StartInjection(bool auto_launch)
 				return;
 			}
 
-			const ULONGLONG inject_start = GetTickCount64();
-			std::string error = loader::inject_dll(pid, image, L"main");
-			logf_("inject_dll -> %s (took %llu ms)",
-				error.empty() ? "ok" : error.c_str(),
-				(unsigned long long)(GetTickCount64() - inject_start));
+			// 最多试 3 次：启动器切到主菜单、或进程刚退出时，LoadLibrary 会瞬时失败
+			std::string error;
+			for (int attempt = 1; attempt <= 3; ++attempt)
+			{
+				if (!process_alive(pid))
+					break;
+				const ULONGLONG inject_start = GetTickCount64();
+				// 首选: 手动映射(纯内存, 不落盘, 不经过被 hook 的 LoadLibrary)
+				error = loader::inject_manual_map(pid, image);
+				logf_("inject_manual_map attempt %d -> %s (took %llu ms)", attempt,
+					error.empty() ? "ok" : error.c_str(),
+					(unsigned long long)(GetTickCount64() - inject_start));
+
+				if (!error.empty())
+				{
+					// 回退: 写临时文件 + LoadLibrary(目标进程限制目录时走 %SystemRoot%\Temp)
+					const ULONGLONG fallback_start = GetTickCount64();
+					error = loader::inject_dll(pid, image, L"main");
+					logf_("inject_dll fallback attempt %d -> %s (took %llu ms)", attempt,
+						error.empty() ? "ok" : error.c_str(),
+						(unsigned long long)(GetTickCount64() - fallback_start));
+				}
+				if (error.empty())
+					break;
+				Sleep(3000);
+			}
 			if (!error.empty())
 			{
 				g_fail_detail = error;
@@ -484,7 +549,9 @@ static void StartInjection(bool auto_launch)
 			{
 				logf_("embedded skeet_tr.dll size=%u", (unsigned)tr_image.size());
 				const ULONGLONG tr_start = GetTickCount64();
-				const std::string tr_error = loader::inject_dll(pid, tr_image, L"tr");
+				std::string tr_error = loader::inject_manual_map(pid, tr_image, L"skeet_tr.dll");
+				if (!tr_error.empty())
+					tr_error = loader::inject_dll(pid, tr_image, L"tr");
 				logf_("inject_dll(skeet_tr) -> %s (took %llu ms)",
 					tr_error.empty() ? "ok" : tr_error.c_str(),
 					(unsigned long long)(GetTickCount64() - tr_start));
@@ -538,7 +605,7 @@ static void StartInjection(bool auto_launch)
 
 			logf_("injection complete");
 			g_stage.store((int)Stage::Injected);
-			Sleep(4000);
+			Sleep(2000);
 			if (g_hwnd)
 				PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
 			return;
@@ -1124,7 +1191,7 @@ static void draw_ui()
 
 	{
 		draw->AddText(g_font_small, kFontSmallSize,
-			{ kFrameInset + 6.0f, kFrameInset + 6.0f }, kColorCorner, "Update:2026/11/20");
+			{ kFrameInset + 6.0f, kFrameInset + 6.0f }, kColorCorner, "Update:2026/12/05");
 
 		const char* sign = "by ysj1337";
 		const ImVec2 extent = text_extent(g_font_small, kFontSmallSize, sign);
